@@ -5,12 +5,14 @@ import pickle
 import plotly.graph_objects as go
 import pandas as pd
 import pymannkendall as mk
+import psutil
 
 from functools import partial
 from concurrent.futures import ProcessPoolExecutor
 from statsmodels.tsa.stattools import acf
 from mpl_toolkits.mplot3d import Axes3D
 from statistics import mean
+from itertools import chain
 
 from system import *
 from events import *
@@ -366,36 +368,8 @@ def run_simulation_for_stationary_mode_v2(epsilons, TMax, lambdas, sample_size):
 
         results.append(check_if_stationary_with_hamed_rao_test(mean_queues_lengths)[0] and check_if_stationary_v2(mean_queues_lengths, mean_wait_times, mean_state_duration, 25,0.01,0.01,0.01)[0])
 
-    if mean(results)>=0.7 or mean(results)<=0.3: 
-        return (mean(results)>=0.5, lambdas)
-    else:
-        for i in range(sample_size):
-            simulation = System(epsilons, TMax)
     
-            t = np.zeros(NUMBER_OF_THREADS)
-            while True: #Income generation
-                array_tau = np.random.uniform(size=NUMBER_OF_THREADS)
-                array_tau = -np.log(array_tau)/lambdas
-                t += array_tau
-                if np.all(t > T_END):
-                    break
-                for i in range(NUMBER_OF_THREADS):
-                    if t[i]<= T_END:
-                        random_size = np.random.uniform()
-                        if random_size < PROBABILITY_OF_SMALL_GROUP:
-                            simulation.schedule_event(IncomeEvent(t[i],SIZE_OF_SMALL_GROUP,i))
-                        else:
-                            simulation.schedule_event(IncomeEvent(t[i],SIZE_OF_BIG_GROUP,i))
-    
-    
-            simulation.run()
-    
-            mean_queues_lengths = [snap[4] for snap in simulation.snapshots]
-            mean_wait_times = [snap[5] for snap in simulation.snapshots]
-            mean_state_duration = [snap[2] for snap in simulation.snapshots]
-    
-            results.append(check_if_stationary_with_hamed_rao_test(mean_queues_lengths)[0] and check_if_stationary_v2(mean_queues_lengths, mean_wait_times, mean_state_duration, 25,0.01,0.01,0.01)[0])
-    return (mean(results)>=0.5, lambdas)
+    return (mean(results)>=0.5, lambdas, sum(results))
 
 def run_simulation_for_stationary_mode_in_slice_smart(epsilons, TMax, sample_size, lambdas_slice):
     n = len(lambdas_slice)
@@ -539,7 +513,7 @@ def safe_run_simulation_for_stationary_mode_v2(epsilons, TMax, sample_size, lamb
     try:
         return run_simulation_for_stationary_mode_v2(epsilons, TMax, lambdas, sample_size)
     except RuntimeError:
-        return (False, lambdas)
+        return (False, lambdas, 0)
 
 def gradient_TMax_optimization(lambdas, epsillons, stepVariants, weight_for_CVaR_99, startPoint):
     print(f'running TMax grad-opt for TMax:{startPoint}')
@@ -730,35 +704,60 @@ def anylize_gradient_epsillons_optimization(filename):
     return results[index_of_min_general_wait_time][1], results[index_of_min_general_wait_time][0]
 
 
-def rotate_points(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+def rotate_points(points: list[tuple[bool, tuple[float, float], int]]) -> list[tuple[bool, tuple[float, float], int]]:
     from math import sqrt
     return [
-        ((x - y) / sqrt(2), (x + y) / sqrt(2))
-        for x, y in points
+        (verdict, ((x - y) / sqrt(2), (x + y) / sqrt(2)), certainty)
+        for verdict, (x, y), certainty in points
     ]
 
 def filter_unsymmetrical_in_rotated_coords(
-        points: list[tuple[float, float]], 
-        colors: list[str], 
+        points: list[tuple[bool, tuple[float, float], int]],  
         tol : float = 1e-6,
-) -> list[tuple[float, float, str]]:
+) -> list[tuple[bool, tuple[float, float], int]]:
     from math import isclose
-    indexed = list(zip(enumerate(points), colors, strict=True))
+    indexed = list(enumerate(points))
     return [
-        (x, y, color)
-        for ((i, (x, y)), color) in indexed
+        (verdict, (x, y), certainty)
+        for i, (verdict, (x, y), certainty) in indexed
         if any(
             i != j
             and isclose(ox, -x, abs_tol=tol)
             and isclose(oy, y, abs_tol=tol)
-            and color == o_color
-            for ((j, (ox, oy)), o_color) in indexed
+            and verdict == o_verdict
+            for j,( o_verdict, (ox, oy), _ )in indexed
         )
     ]
 
 
-if __name__=='__main__':
+from collections import defaultdict
 
+def get_boundary_points(results):
+    slices = defaultdict(list)
+
+    # Group points by vertical slice (first coordinate)
+    for verdict, (x, y), certainty in results:
+        slices[x].append((y, verdict, (x, y), certainty))
+
+    boundary_points = []
+
+    for x, points in slices.items():
+        # Sort by second coordinate
+        points.sort(key=lambda p: p[0])
+
+        # Find the last point with a positive verdict
+        positive_points = [p for p in points if p[1]]
+
+        if positive_points:
+            last = positive_points[-1]
+            boundary_points.append((True, last[2], last[3]))
+
+    return boundary_points
+
+
+
+def main():
+    
     # ARRAY_OF_LAMBDAS = generate_lambda_mesh(4, 0.1)
     # results = []
     
@@ -1017,25 +1016,49 @@ if __name__=='__main__':
     
     results = []
     ARRAY_OF_LAMBDAS = generate_lambda_mesh_2d(1, 100, 2)
+    ARRAY_OF_LAMBDAS_FLATTENED = list(chain.from_iterable(ARRAY_OF_LAMBDAS))
+    
 
-    name = "Demo_Lambdas_vs_overload_2d_100_GENERAL"
+    name = "Lambdas_vs_overload_full_w_uncertainty"
 
-    run_stationary = partial(run_simulation_for_stationary_mode_in_slice_smart, epsillons, 20, 3)
+    run_stationary = partial(safe_run_simulation_for_stationary_mode_v2, epsillons, 20, 3)
+
+    # Get the list of logical CPUs
+    logical_cpus = list(range(psutil.cpu_count()))
+
+    # Define the set of CPUs to use (e.g., first 6 real cores)
+    real_cores = set([0,2,4,6,8,10])
+
+    # Set the CPU affinity for the current process
+    psutil.Process(os.getpid()).cpu_affinity(list(real_cores))
 
     # with ProcessPoolExecutor(max_workers=12) as executor:
-    #     for res in executor.map(run_stationary, ARRAY_OF_LAMBDAS):
+    #     for res in executor.map(run_stationary, ARRAY_OF_LAMBDAS_FLATTENED):
     #         results.append(res)
+    #         print("curr lambda_pair= ", res[1])
     # with open(name+'.pkl', 'wb') as f:
     #     pickle.dump(results, f)
 
+    
+
     with open(name+'.pkl', 'rb') as f:
         results = pickle.load(f)
+    # lambdas = [lambda_pair
+    #             for _, r in results 
+    #             for _, lambda_pair in r.values()]
+    # verdicts = [verdict 
+    #             for _, r in results 
+    #             for verdict, _ in r.values()]
+
+
     lambdas = [lambda_pair
-                for _, r in results 
-                for _, lambda_pair in r.values()]
-    verdicts = [verdict 
-                for _, r in results 
-                for verdict, _ in r.values()]
+               for _, lambda_pair, _ in results]
+    verdicts = [verdict for verdict, _, _ in results]
+    certainty = [np.abs(2*certainty - 3) for _, _, certainty in results]
+
+
+    
+        
 
     output_dir = "plots"
     os.makedirs(output_dir, exist_ok=True)
@@ -1044,9 +1067,72 @@ if __name__=='__main__':
 
     colors = ['green' if verdict else 'red' for verdict in verdicts]
 
+    plt.figure(figsize=(10,10))
+    plt.scatter(x,y,c= colors)
+    plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_full_w_uncertainty={T_TUNE}.png"), dpi=200)
+
+
+    r_results = rotate_points(results)
+    r_lambdas = [lambda_pair
+                for _, lambda_pair, _ in r_results]
+    r_verdicts = [verdict for verdict, _, _ in r_results]
+    r_colors = ['green' if verdict else 'red' for verdict in r_verdicts]
+    rx,ry = zip(*r_lambdas)
+    plt.figure(figsize=(10,10))
+    plt.scatter(rx, ry, c=colors)
+    plt.xlabel("Lambda 1")
+    plt.ylabel("Lambda 2")
+    plt.ylim(0, 85)
+    plt.title(f"Lambdas Rotated")
+    plt.legend()
+    plt.grid(True)
+    plt.savefig(os.path.join(output_dir, f"lambdas_rotated_w_uncertainty.png"), dpi=200)
+    plt.close()
+
+
+    filtered = filter_unsymmetrical_in_rotated_coords(
+        r_results, tol=1e-6
+    )
+
+    if filtered:
+        rf_lambdas = [lambda_pair
+                    for _, lambda_pair, _ in filtered]
+        rf_verdicts = [verdict for verdict, _, _ in filtered]
+        rf_certainty = [np.abs(2*certainty - 3) for _, _, certainty in filtered ]
+        rfx,rfy = zip(*rf_lambdas)
+        rf_colors = ['green' if verdict else 'red' for verdict in rf_verdicts]
+    else:
+        raise RuntimeError("There is nothing after filtering!")
+
+    plt.figure(figsize=(10,10))
+    plt.scatter(rfx, rfy, c=rf_colors)
+    plt.xlabel("Lambda 1")
+    plt.ylabel("Lambda 2")
+    plt.ylim(0, 85)
+    plt.title(f"Lambdas Rotated")
+    plt.legend()
+    plt.grid(True)
+    plt.savefig(os.path.join(output_dir, f"lambdas_rotated_and_filtered_w_uncertainty.png"), dpi=200)
+    plt.close()
+
+
+    boundary_points = [(x, y) for _, (x, y), _ in get_boundary_points(results)]
+    rf_boundary_points =  [(x, y) for _, (x, y), _ in get_boundary_points(filtered)]
+
+    xb, yb = zip(*rf_boundary_points)
+
+    plt.figure(figsize=(10,10))
+    plt.scatter(xb, yb, c="green")
+    plt.xlabel("Lambda 1")
+    plt.ylabel("Lambda 2")
+    plt.ylim(0, 85)
+    plt.title(f"Lambdas Rotated")
+    plt.legend()
+    plt.grid(True)
+    plt.savefig(os.path.join(output_dir, f"boundary_rotated_and_filtered_w_uncertainty.png"), dpi=200)
+    plt.close()
 
     #Boundary regression
-    boundary_points = [r[l][1] for l, r in results]
 
     degrees = [2, 3, 4, 5, 6, 7,8,9,10,11, 12]
     models = [PolynomialBoundaryRegression(degree) for degree in degrees]
@@ -1068,10 +1154,12 @@ if __name__=='__main__':
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
     plt.title(f"Lambdas vs Stationary. SPEED = {CONNECTION_SPEED}pkg/s")
+    plt.ylim(0,100)
     plt.legend()
     plt.grid(True)
     plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Regression={T_TUNE}.png"), dpi=200)
     plt.close()
+
 
     #Classification regression
     from sklearn.model_selection import train_test_split
@@ -1081,19 +1169,20 @@ if __name__=='__main__':
         classification_report
     )
 
-    X_train, X_test, y_train, y_test = train_test_split(
+    X_train, X_test, y_train, y_test, w_train, _ = train_test_split(
         np.asarray(lambdas),
         np.asarray(verdicts, dtype=bool),
+        np.asarray(certainty, dtype= int),
         test_size=0.25,
         random_state=42,
         stratify=verdicts
     )
 
-    quadratic_classifier = PolynomialBoundaryClassifier(degree=2)
-    quadratic_classifier.fit(X_train, y_train)
+    quadratic_classifier = PolynomialBoundaryClassifier(degree=4)
+    quadratic_classifier.fit(X_train, y_train, sample_weight=w_train)
 
-    cubic_classifier = PolynomialBoundaryClassifier(degree=3)
-    cubic_classifier.fit(X_train, y_train)
+    cubic_classifier = PolynomialBoundaryClassifier(degree=5)
+    cubic_classifier.fit(X_train, y_train, sample_weight=w_train)
 
     test_predictions_quadratic = quadratic_classifier.predict(X_test)
     test_predictions_cubic = cubic_classifier.predict(X_test)
@@ -1120,12 +1209,12 @@ if __name__=='__main__':
     plt.figure(figsize=(10, 10))
     
     for r,color in zip([grid_results_quadratic, grid_results_cubic], ['purple', 'blue']):
-            plt.contour(
-                XX, YY, r,
-                levels=[0],
-                colors=color,
-                linewidths=2
-            )
+        plt.contour(
+            XX, YY, r,
+            levels=[0],
+            colors=color,
+            linewidths=2
+        )
 
     plt.scatter(x, y, c=colors)
     plt.xlabel("Lambda 1")
@@ -1133,7 +1222,7 @@ if __name__=='__main__':
     plt.title(f"Lambdas vs Stationary. SPEED = {CONNECTION_SPEED}pkg/s")
     plt.legend()
     plt.grid(True)
-    plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Classifier={T_TUNE}.png"), dpi=200)
+    plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Classifier_weighted={T_TUNE}.png"), dpi=200)
     plt.close()
 
     #RBF regression 
@@ -1199,52 +1288,6 @@ if __name__=='__main__':
     #ROTATED----------------------------------------------------------------------------------------------
     print("ROTATED----------------------------------------------------------------------------------------------")
 
-    rx, ry = zip(*rotate_points(list(zip(x,y))))
-    rboundary_points = rotate_points(boundary_points)
-
-    plt.scatter(rx, ry, c=colors)
-    plt.xlabel("Lambda 1")
-    plt.ylabel("Lambda 2")
-    plt.ylim(0, 85)
-    plt.title(f"Lambdas Rotated")
-    plt.legend()
-    plt.grid(True)
-    plt.savefig(os.path.join(output_dir, f"lambdas_rotated.png"), dpi=200)
-    plt.close()
-
-
-    filtered = filter_unsymmetrical_in_rotated_coords(
-        list(zip(rx, ry)), colors, tol=1e-6
-    )
-
-    filtered_boundary_points = filter_unsymmetrical_in_rotated_coords(
-        rboundary_points, ["same"]*len(rboundary_points), tol= 1e-6
-    )
-
-    if filtered:
-        rx, ry, fc = zip(*filtered)
-    else:
-        rx, ry, fc = [], [], []
-
-    if filtered:
-        rf_boundary_points =  [(x, y) for x, y, _ in filtered_boundary_points]
-    else:
-        rf_boundary_points = []
-
-    xb, yb = zip(*rf_boundary_points)
-    plt.scatter(rx, ry, c=fc)
-    plt.xlabel("Lambda 1")
-    plt.ylabel("Lambda 2")
-    plt.ylim(0, 85)
-    plt.title(f"Lambdas Rotated")
-    plt.legend()
-    plt.grid(True)
-    plt.savefig(os.path.join(output_dir, f"lambdas_rotated_and_filtered.png"), dpi=200)
-    plt.close()
-
-    
-
-
     degrees = [2, 3, 4, 5, 6, 7,8,9,10,11, 12]
     models = [PolynomialBoundaryRegression(degree) for degree in degrees]
     for model in models:
@@ -1260,7 +1303,7 @@ if __name__=='__main__':
     for predicted_boundary, degree in zip(predicted_boundaries, [4, 11]):
         plt.plot(x_values, predicted_boundary, label=f"Degree {degree}")
 
-    plt.scatter(rx, ry, c=fc)
+    plt.scatter(rfx, rfy, c=rf_colors)
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
     plt.ylim(0, 85)
@@ -1270,68 +1313,71 @@ if __name__=='__main__':
     plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Regression_ROTATED={T_TUNE}.png"), dpi=200)
     plt.close()
 
-    #Classification regression
-    # from sklearn.model_selection import train_test_split
-    # from sklearn.metrics import (
-    #     accuracy_score,
-    #     confusion_matrix,
-    #     classification_report
-    # )
+    # Classification regression
+    from sklearn.model_selection import train_test_split
+    from sklearn.metrics import (
+        accuracy_score,
+        confusion_matrix,
+        classification_report
+    )
 
-    # X_train, X_test, y_train, y_test = train_test_split(
-    #     np.asarray(list(zip(rx,ry))),
-    #     np.asarray(fc, dtype=bool),
-    #     test_size=0.1,
-    #     random_state=42,
-    #     stratify=fc
-    # )
+    X_train, X_test, y_train, y_test, w_train, _ =train_test_split(
+        np.asarray(list(zip(rfx,rfy))),
+        np.asarray(rf_verdicts, dtype=bool),
+        np.asarray(rf_certainty, dtype=int),
+        test_size=0.1,
+        random_state=42,
+        stratify=rf_verdicts
+    )
 
-    # quadratic_classifier = PolynomialBoundaryClassifier(degree=2)
-    # quadratic_classifier.fit(X_train, y_train)
+    print(y_train)
 
-    # cubic_classifier = PolynomialBoundaryClassifier(degree=3)
-    # cubic_classifier.fit(X_train, y_train)
+    quadratic_classifier = PolynomialBoundaryClassifier(degree=4)
+    quadratic_classifier.fit(X_train, y_train, sample_weight=w_train)
 
-    # test_predictions_quadratic = quadratic_classifier.predict(X_test)
-    # test_predictions_cubic = cubic_classifier.predict(X_test)
+    cubic_classifier = PolynomialBoundaryClassifier(degree=5)
+    cubic_classifier.fit(X_train, y_train, sample_weight=w_train)
 
-    # print("Test accuracy:", accuracy_score(y_test, test_predictions_quadratic))
-    # print(confusion_matrix(y_test, test_predictions_quadratic))
-    # print(classification_report(y_test, test_predictions_quadratic))
-    # print("Test accuracy:", accuracy_score(y_test, test_predictions_cubic))
-    # print(confusion_matrix(y_test, test_predictions_cubic))
-    # print(classification_report(y_test, test_predictions_cubic))
+    test_predictions_quadratic = quadratic_classifier.predict(X_test)
+    test_predictions_cubic = cubic_classifier.predict(X_test)
 
-    # xx = np.linspace(0, 100, 1000)
-    # yy = np.linspace(0, 100, 1000)
+    print("Test accuracy:", accuracy_score(y_test, test_predictions_quadratic))
+    print(confusion_matrix(y_test, test_predictions_quadratic))
+    print(classification_report(y_test, test_predictions_quadratic))
+    print("Test accuracy:", accuracy_score(y_test, test_predictions_cubic))
+    print(confusion_matrix(y_test, test_predictions_cubic))
+    print(classification_report(y_test, test_predictions_cubic))
 
-    # XX, YY = np.meshgrid(xx, yy)
+    xx = np.linspace(-100, 100, 1000)
+    yy = np.linspace(0, 100, 1000)
 
-    # # Evaluate classifier at every grid point
-    # grid_points = np.column_stack((XX.ravel(), YY.ravel()))
+    XX, YY = np.meshgrid(xx, yy)
 
-    # grid_results_quadratic = quadratic_classifier.decision_function(grid_points).reshape(XX.shape)
-    # grid_results_cubic = cubic_classifier.decision_function(grid_points).reshape(XX.shape)
+    # Evaluate classifier at every grid point
+    grid_points = np.column_stack((XX.ravel(), YY.ravel()))
+
+    grid_results_quadratic = quadratic_classifier.decision_function(grid_points).reshape(XX.shape)
+    grid_results_cubic = cubic_classifier.decision_function(grid_points).reshape(XX.shape)
 
     
-    # plt.figure(figsize=(10, 10))
+    plt.figure(figsize=(10, 10))
     
-    # for r,color in zip([grid_results_quadratic, grid_results_cubic], ['purple', 'blue']):
-    #         plt.contour(
-    #             XX, YY, r,
-    #             levels=[0],
-    #             colors=color,
-    #             linewidths=2
-    #         )
+    for r,color in zip([grid_results_quadratic, grid_results_cubic], ['purple', 'blue']):
+        plt.contour(
+            XX, YY, r,
+            levels=[0.5],
+            colors=color,
+            linewidths=2
+        )
 
-    # plt.scatter(x, y, c=colors)
-    # plt.xlabel("Lambda 1")
-    # plt.ylabel("Lambda 2")
-    # plt.title(f"Lambdas vs Stationary. SPEED = {CONNECTION_SPEED}pkg/s")
-    # plt.legend()
-    # plt.grid(True)
-    # plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Classifier_ROTATED={T_TUNE}.png"), dpi=200)
-    # plt.close()
+    plt.scatter(rfx, rfy, c=rf_colors)
+    plt.xlabel("Lambda 1")
+    plt.ylabel("Lambda 2")
+    plt.title(f"Lambdas vs Stationary. SPEED = {CONNECTION_SPEED}pkg/s")
+    plt.legend()
+    plt.grid(True)
+    plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Classifier_ROTATED_weighted={T_TUNE}.png"), dpi=200)
+    plt.close()
 
     #RBF regression 
     rbf = RBFBoundaryRegression(
@@ -1352,7 +1398,7 @@ if __name__=='__main__':
     
     plt.plot(x_values, predicted_boundary, label=f"RBF, kernel={rbf.kernel}, smoothing={rbf.smoothing}")
 
-    plt.scatter(rx, ry, c=fc)
+    plt.scatter(rfx, rfy, c=rf_colors)
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
     plt.ylim(0, 85)
@@ -1385,7 +1431,7 @@ if __name__=='__main__':
         label="95% uncertainty interval"
     )
     
-    plt.scatter(rx, ry, c=fc)
+    plt.scatter(rfx, rfy, c=rf_colors)
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
     plt.ylim(0, 85)
@@ -1455,3 +1501,7 @@ if __name__=='__main__':
     #     print("Phantom sim", result_phanthom, times[result_phanthom[1]], times_with_initial_queues[result_phanthom[1]])
     # except:
     #     print("Phantom sim", result_phanthom)
+
+
+if __name__=='__main__':
+    main()

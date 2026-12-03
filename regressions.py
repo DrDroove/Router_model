@@ -214,7 +214,7 @@ class PolynomialBoundaryClassifier:
         self.class_weight = class_weight
         self.is_fitted_ = False
 
-    def fit(self, lambdas, verdicts):
+    def fit(self, lambdas, verdicts, sample_weight=None):
         """
         Parameters
         ----------
@@ -254,21 +254,33 @@ class PolynomialBoundaryClassifier:
         # Map True/False to +1/-1.
         targets = np.where(y, 1.0, -1.0)
 
-        # Optional class balancing, useful if one class is much
-        # more common than the other.
-        if self.class_weight == "balanced":
+        if sample_weight is not None:
+            weights = np.asarray(sample_weight, dtype=float).reshape(-1)
+
+            if len(weights) != len(y):
+                raise ValueError(
+                    "sample_weight must have the same length as verdicts."
+                )
+
+            if np.any(~np.isfinite(weights)) or np.any(weights < 0):
+                raise ValueError(
+                    "sample_weight must contain finite, non-negative values."
+                )
+
+        elif self.class_weight == "balanced":
             counts = np.bincount(y.astype(int), minlength=2)
             weights = np.where(
                 y,
                 len(y) / (2 * counts[1]),
                 len(y) / (2 * counts[0])
             )
-            sqrt_weights = np.sqrt(weights)
-            A_fit = A * sqrt_weights[:, None]
-            targets_fit = targets * sqrt_weights
+
         else:
-            A_fit = A
-            targets_fit = targets
+            weights = np.ones(len(y))
+
+        sqrt_weights = np.sqrt(weights)
+        A_fit = A * sqrt_weights[:, None]
+        targets_fit = targets * sqrt_weights
 
         self.coefficients_, _, self.rank_, self.singular_values_ = (
             lstsq(A_fit, targets_fit)
