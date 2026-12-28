@@ -1,3 +1,5 @@
+from sys import modules
+
 import numpy as np
 import matplotlib.pyplot as plt
 import os
@@ -6,6 +8,7 @@ import plotly.graph_objects as go
 import pandas as pd
 import pymannkendall as mk
 import psutil
+import sympy as sp
 
 from functools import partial
 from concurrent.futures import ProcessPoolExecutor
@@ -61,7 +64,7 @@ def draw_all_graphs(snapshots, lambdas, postfix=""):
     plt.figure(figsize=(30, 8))
     for thread_idx in range(NUMBER_OF_THREADS):
         mean_lengths = [mq[thread_idx] for mq in mean_queue_lenghs]
-        
+
         plt.plot(times, mean_lengths, marker='.', linestyle='-', label=f"Thread {thread_idx+1}, Lambda = {lambdas[thread_idx]}", gid=f"Thread_{thread_idx+1}")
     plt.xlabel("Time")
     plt.ylabel("Mean Queue Length")
@@ -74,7 +77,7 @@ def draw_all_graphs(snapshots, lambdas, postfix=""):
     plt.figure(figsize=(30, 8))
     for thread_idx in range(NUMBER_OF_THREADS):
         mean_wait_times_by_thread = [mt[thread_idx] for mt in mean_wait_times]
-        
+
         plt.plot(times, mean_wait_times_by_thread, marker='.', linestyle='-', label=f"Thread {thread_idx+1}, Lambda = {lambdas[thread_idx]}", gid=f"Thread_{thread_idx+1}")
     plt.xlabel("Time")
     plt.ylabel("Mean Wait Times")
@@ -165,14 +168,14 @@ def check_if_stationary_with_phanthom_sim(mean_queues_lengths, mean_phanthom_que
     return False, None
 
 def check_if_stationary_with_phanthom_sim_v2(
-    mean_queues_lengths, 
-    mean_phantom_queues_length, 
-    tol, 
-    window_size=50, 
+    mean_queues_lengths,
+    mean_phantom_queues_length,
+    tol,
+    window_size=50,
     min_steps=10
 ):
     num_steps = len(mean_queues_lengths)
-    
+
     if num_steps < min_steps + window_size:
         return False, None
 
@@ -188,8 +191,8 @@ def check_if_stationary_with_phanthom_sim_v2(
             avg_phan = np.mean([step[thread] for step in window_phan])
 
             denom = (avg_orig + avg_phan) / 2.0
-            
-            
+
+
             if denom == 0:
                 continue
 
@@ -197,7 +200,7 @@ def check_if_stationary_with_phanthom_sim_v2(
 
             if rel_diff >= tol:
                 all_threads_converged = False
-                break  
+                break
 
         if all_threads_converged:
             return True, i
@@ -205,10 +208,10 @@ def check_if_stationary_with_phanthom_sim_v2(
     return False, None
 
 def check_if_stationary_with_hamed_rao_test(
-    mean_queues_lengths, 
-    window_size=1000, 
-    min_warmup=0, 
-    step_size=1000, 
+    mean_queues_lengths,
+    window_size=1000,
+    min_warmup=0,
+    step_size=1000,
     alpha=0.01
 ):
     start_index = min_warmup + window_size
@@ -223,7 +226,7 @@ def check_if_stationary_with_hamed_rao_test(
 
     for current_idx in range(start_index, len(mean_queues_lengths), step_size):
         for thread_idx in range(NUMBER_OF_THREADS):
-        
+
             window_data = thread_length[thread_idx][current_idx - window_size : current_idx]
             if np.all(window_data==window_data[0]):
                 continue
@@ -249,7 +252,7 @@ def is_stationary(queues_lengths, lag, threshold):
 def is_stationary_v2(mean_queues_lengths, threshold=0.1):
     length = len(mean_queues_lengths)
     rel_dif = [np.abs(mqlh-mqle)/mqle for mqlh, mqle in zip(mean_queues_lengths[length*3//4], mean_queues_lengths[-1])]
-    
+
     if np.max(rel_dif) < threshold:
         return True
     else:
@@ -267,7 +270,7 @@ def generate_lambda_mesh_2d(minLambda, maxLambda, step):
     lambdas = [[]]
     i = 0
     for l1 in np.arange(minLambda, maxLambda, step):
-        for l2 in np.arange(minLambda, maxLambda, step):    
+        for l2 in np.arange(minLambda, maxLambda, step):
             lambdas[i].append((l1,l2))
         i+=1
         lambdas.append([])
@@ -368,7 +371,7 @@ def run_simulation_for_stationary_mode_v2(epsilons, TMax, lambdas, sample_size):
 
         results.append(check_if_stationary_with_hamed_rao_test(mean_queues_lengths)[0] and check_if_stationary_v2(mean_queues_lengths, mean_wait_times, mean_state_duration, 25,0.01,0.01,0.01)[0])
 
-    
+
     return (mean(results)>=0.5, lambdas, sum(results))
 
 def run_simulation_for_stationary_mode_in_slice_smart(epsilons, TMax, sample_size, lambdas_slice):
@@ -496,13 +499,13 @@ def safe_run_simulation_for_TMax_optimaztion(lambdas, epsilons, TMax):
         return run_simulation_for_TMax_optimaztion(lambdas, epsilons, TMax)
     except RuntimeError:
         return (None, TMax)
-    
+
 def safe_run_simulation_for_Epsillon_optimaztion(lambdas, TMax, epsilons):
     try:
         return run_simulation_for_epsilon_optimisation(lambdas, TMax, epsilons)
     except RuntimeError:
         return (None, epsilons)
-    
+
 def safe_run_simulation_for_stationary_mode(epsilons, TMax, lambdas):
     try:
         return run_simulation_for_stationary_mode(epsilons, TMax, lambdas)
@@ -537,12 +540,12 @@ def gradient_TMax_optimization(lambdas, epsillons, stepVariants, weight_for_CVaR
             if not(max(curr_point-step,0) in tested_vars):
                 potential_variants.append(test_variant(max(curr_point-step,0)))
                 tested_vars.append(max(curr_point-step,0))
-            
+
             for var in potential_variants:
                 if (var[0] != None) and var[0] + weight_for_CVaR_99*var[1]<curr_optimization_metric:
                     curr_optimization_metric = var[0] + weight_for_CVaR_99*var[1]
                     curr_point = var[3]
-                
+
     return (curr_optimization_metric, curr_point)
 
 def gradient_epsillon_optimization(lambdas, TMax, stepVariants, weight_for_CVaR_99, startPoint):
@@ -571,7 +574,7 @@ def gradient_epsillon_optimization(lambdas, TMax, stepVariants, weight_for_CVaR_
                     curr_point = var[3]
                     #print(curr_point)
 
-                
+
     return (curr_optimization_metric, curr_point)
 
 def draw_lambdas_vs_overload(name):
@@ -590,7 +593,7 @@ def draw_lambdas_vs_overload(name):
 
     df['color_rgba'] = np.where(df['is_stationary'], _GREEN, _RED)
     df['text'] = np.where(df['is_stationary'], 'Not overloaded', 'Overloaded')
-    
+
 
     fig = go.Figure(data=[go.Scatter3d(
         x=df['x'],
@@ -712,7 +715,7 @@ def rotate_points(points: list[tuple[bool, tuple[float, float], int]]) -> list[t
     ]
 
 def filter_unsymmetrical_in_rotated_coords(
-        points: list[tuple[bool, tuple[float, float], int]],  
+        points: list[tuple[bool, tuple[float, float], int]],
         tol : float = 1e-6,
 ) -> list[tuple[bool, tuple[float, float], int]]:
     from math import isclose
@@ -729,38 +732,73 @@ def filter_unsymmetrical_in_rotated_coords(
         )
     ]
 
-
-from collections import defaultdict
-
 def get_boundary_points(results):
+    from collections import defaultdict
+
     slices = defaultdict(list)
 
-    # Group points by vertical slice (first coordinate)
     for verdict, (x, y), certainty in results:
-        slices[x].append((y, verdict, (x, y), certainty))
+        slices[x].append((y, verdict, certainty))
 
     boundary_points = []
 
     for x, points in slices.items():
-        # Sort by second coordinate
+
         points.sort(key=lambda p: p[0])
 
-        # Find the last point with a positive verdict
-        positive_points = [p for p in points if p[1]]
+        positive_points = [
+            p for p in points if p[1]
+        ]
 
-        if positive_points:
-            last = positive_points[-1]
-            boundary_points.append((True, last[2], last[3]))
+        if not positive_points:
+            continue
+
+        # Highest stationary point
+        last_positive = max(
+            positive_points,
+            key=lambda p: p[0]
+        )
+
+        y_positive = last_positive[0]
+
+        # Find nearest non-stationary point ABOVE it
+        negative_points = [
+            p for p in points
+            if not p[1] and p[0] > y_positive
+        ]
+
+        if not negative_points:
+            continue
+
+        first_negative = min(
+            negative_points,
+            key=lambda p: p[0]
+        )
+
+        y_negative = first_negative[0]
+
+        # Midpoint of the transition interval
+        y_boundary = (y_positive + y_negative) / 2
+
+        certainty = min(
+            last_positive[2],
+            first_negative[2]
+        )
+
+        boundary_points.append(
+            (True, (x, y_boundary), certainty)
+        )
 
     return boundary_points
 
 
 
+
 def main():
-    
+
     # ARRAY_OF_LAMBDAS = generate_lambda_mesh(4, 0.1)
     # results = []
-    
+
     # with ProcessPoolExecutor(max_workers=15) as executor:
     #     for res in executor.map(run_simulation, ARRAY_OF_LAMBDAS):
     #         results.append(res)
@@ -771,7 +809,7 @@ def main():
     # results = []
 
     # run_with_configured_lambdas = partial(run_simulation_for_epsilon_optimisation, (3,5,1))
-    
+
     # with ProcessPoolExecutor(max_workers=12) as executor:
     #     for res in executor.map(run_with_configured_lambdas, ARRAY_OF_EPSILONS):
     #         results.append(res)
@@ -782,7 +820,7 @@ def main():
     # results = []
 
     # run_with_configured_lambdas_and_eps = partial(run_simulation_for_TMax_optimaztion, (1.5,2,1), (5,5,5))
-    
+
     # with ProcessPoolExecutor(max_workers=12) as executor:
     #     for res in executor.map(run_with_configured_lambdas_and_eps, ARRAY_OF_Tmaxes):
     #         results.append(res)
@@ -790,12 +828,12 @@ def main():
     #     pickle.dump(results, f)
 
     # TMax = anylize_TMax_optimization('Tmaxes_vs_mean_times.pkl')
-    
+
     # ARRAY_OF_EPSILONS = generate_epsilon_mesh(TMax*10, 1)
     # results = []
 
     # run_with_configured_lambda_and_TMax = partial(run_simulation_for_epsilon_optimisation, (1.5,2,1), TMax)
-    
+
     # with ProcessPoolExecutor(max_workers=12) as executor:
     #     for res in executor.map(run_with_configured_lambda_and_TMax, ARRAY_OF_EPSILONS):
     #         results.append(res)
@@ -810,7 +848,7 @@ def main():
     # results = []
 
     # run_with_configured_lambdas_and_eps = partial(safe_run_simulation_for_TMax_optimaztion, (2,70,1), tuple([5]*3))
-    
+
     # with ProcessPoolExecutor(max_workers=6) as executor:
     #     for res in executor.map(run_with_configured_lambdas_and_eps, ARRAY_OF_Tmaxes):
     #         results.append(res)
@@ -828,7 +866,7 @@ def main():
     # results = []
 
     # run_with_configured_lambdas_and_eps = partial(safe_run_simulation_for_TMax_optimaztion, tuple([5]*15), tuple([5]*15))
-    
+
     # with ProcessPoolExecutor(max_workers=6) as executor:
     #     for res in executor.map(run_with_configured_lambdas_and_eps, ARRAY_OF_Tmaxes):
     #         results.append(res)
@@ -856,7 +894,7 @@ def main():
     #     # results = []
 
     #     # run_gradient_Tmax_optimization = partial(gradient_TMax_optimization, lambdas, epsillons, [0.5, 0.2, 0,1], 1)
-        
+
     #     # with ProcessPoolExecutor(max_workers=4) as executor:
     #     #     for res in executor.map(run_gradient_Tmax_optimization, ARRAY_OF_TMAXES):
     #     #         results.append(res)
@@ -913,7 +951,7 @@ def main():
     #     results = []
 
     #     run_gradient_Tmax_optimization = partial(gradient_TMax_optimization, lambdas, epsillons, [5.0, 1.0, 0.5, 0,1], 1)
-        
+
     #     with ProcessPoolExecutor(max_workers=4) as executor:
     #         for res in executor.map(run_gradient_Tmax_optimization, ARRAY_OF_TMAXES):
     #             results.append(res)
@@ -972,9 +1010,9 @@ def main():
     # draw_all_graphs(snapshots=simulation.snapshots, lambdas= lambdas)
 
     # result12 = check_if_stationary_v2(mean_queue_lenghs,mean_wait_times,mean_state_duration,25,0.05,0.05,0.05)
-    
+
     # result_rao = check_if_stationary_with_hamed_rao_test(mean_queue_lenghs)
-    
+
     # try:
     #     print("Rao:", result_rao, times[result_rao[1]])
     # except:
@@ -1008,16 +1046,16 @@ def main():
     #     pickle.dump(results, f)
 
     # draw_lambdas_vs_overload(name)
-   
 
-    
+
+
 
     epsillons = (5,5,5)
-    
+
     results = []
     ARRAY_OF_LAMBDAS = generate_lambda_mesh_2d(1, 100, 2)
     ARRAY_OF_LAMBDAS_FLATTENED = list(chain.from_iterable(ARRAY_OF_LAMBDAS))
-    
+
 
     name = "Lambdas_vs_overload_full_w_uncertainty"
 
@@ -1039,15 +1077,15 @@ def main():
     # with open(name+'.pkl', 'wb') as f:
     #     pickle.dump(results, f)
 
-    
+
 
     with open(name+'.pkl', 'rb') as f:
         results = pickle.load(f)
     # lambdas = [lambda_pair
-    #             for _, r in results 
+    #             for _, r in results
     #             for _, lambda_pair in r.values()]
-    # verdicts = [verdict 
-    #             for _, r in results 
+    # verdicts = [verdict
+    #             for _, r in results
     #             for verdict, _ in r.values()]
 
 
@@ -1057,8 +1095,8 @@ def main():
     certainty = [np.abs(2*certainty - 3) for _, _, certainty in results]
 
 
-    
-        
+
+
 
     output_dir = "plots"
     os.makedirs(output_dir, exist_ok=True)
@@ -1079,7 +1117,7 @@ def main():
     r_colors = ['green' if verdict else 'red' for verdict in r_verdicts]
     rx,ry = zip(*r_lambdas)
     plt.figure(figsize=(10,10))
-    plt.scatter(rx, ry, c=colors)
+    plt.scatter(rx, ry, c=r_colors)
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
     plt.ylim(0, 85)
@@ -1142,13 +1180,13 @@ def main():
 
     x_values = np.linspace(0.1, 100, 10000)
 
-    predicted_boundaries = [models[2].predict(x_values), models[9].predict(x_values)]
+    predicted_boundaries = [models[3].predict(x_values), models[9].predict(x_values)]
 
     plt.figure(figsize=(10, 10))
-    
-    for predicted_boundary, degree in zip(predicted_boundaries, [4, 11]):
+
+    for predicted_boundary, degree in zip(predicted_boundaries, [models[3].degree, models[9].degree]):
         plt.plot(x_values, predicted_boundary, label=f"Degree {degree}")
-        
+
 
     plt.scatter(x, y, c=colors)
     plt.xlabel("Lambda 1")
@@ -1205,9 +1243,9 @@ def main():
     grid_results_quadratic = quadratic_classifier.decision_function(grid_points).reshape(XX.shape)
     grid_results_cubic = cubic_classifier.decision_function(grid_points).reshape(XX.shape)
 
-    
+
     plt.figure(figsize=(10, 10))
-    
+
     for r,color in zip([grid_results_quadratic, grid_results_cubic], ['purple', 'blue']):
         plt.contour(
             XX, YY, r,
@@ -1225,7 +1263,7 @@ def main():
     plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Classifier_weighted={T_TUNE}.png"), dpi=200)
     plt.close()
 
-    #RBF regression 
+    #RBF regression
     rbf = RBFBoundaryRegression(
         kernel="thin_plate_spline",
         smoothing=0.01
@@ -1236,12 +1274,12 @@ def main():
     print(rbf.get_info())
 
     x_values = np.linspace(0.1, 100, 10000)
-    
+
     predicted_boundary = rbf.predict(x_values)
 
     plt.figure(figsize=(10, 10))
-    
-    
+
+
     plt.plot(x_values, predicted_boundary, label=f"RBF, kernel={rbf.kernel}, smoothing={rbf.smoothing}")
 
     plt.scatter(x, y, c=colors)
@@ -1260,13 +1298,13 @@ def main():
     print(gpr.get_info())
 
     x_values = np.linspace(0.1, 100, 10000)
-    
+
     predicted_boundaries, uncertanty = gpr.predict(x_values, return_std=True)
 
     plt.figure(figsize=(10, 10))
-    
-    
-    plt.plot(x_values, predicted_boundary, label=f"GPR, kernel={gpr.kernel_type}, \nlength_scale={gpr.length_scale}, \nalpha={gpr.alpha}, \nnu={gpr.nu}, \nn_restarts_optimizer={gpr.n_restarts_optimizer}")
+
+
+    plt.plot(x_values, predicted_boundaries, label=f"GPR, kernel={gpr.kernel_type}, \nlength_scale={gpr.length_scale}, \nalpha={gpr.alpha}, \nnu={gpr.nu}, \nn_restarts_optimizer={gpr.n_restarts_optimizer}")
 
     plt.fill_between(
         x_values,
@@ -1275,7 +1313,7 @@ def main():
         alpha=0.3,
         label="95% uncertainty interval"
     )
-    
+
     plt.scatter(x, y, c=colors)
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
@@ -1296,11 +1334,11 @@ def main():
 
     x_values = np.linspace(-100, 100, 10000)
 
-    predicted_boundaries = [models[2].predict(x_values), models[9].predict(x_values)]
+    predicted_boundaries = [models[2].predict(x_values),models[5].predict(x_values), models[9].predict(x_values)]
 
     plt.figure(figsize=(10, 10))
-    
-    for predicted_boundary, degree in zip(predicted_boundaries, [4, 11]):
+
+    for predicted_boundary, degree in zip(predicted_boundaries, [models[2].degree, models[5].degree, models[9].degree]):
         plt.plot(x_values, predicted_boundary, label=f"Degree {degree}")
 
     plt.scatter(rfx, rfy, c=rf_colors)
@@ -1332,10 +1370,10 @@ def main():
 
     print(y_train)
 
-    quadratic_classifier = PolynomialBoundaryClassifier(degree=4)
+    quadratic_classifier = PolynomialBoundaryClassifier(degree=8)
     quadratic_classifier.fit(X_train, y_train, sample_weight=w_train)
 
-    cubic_classifier = PolynomialBoundaryClassifier(degree=5)
+    cubic_classifier = PolynomialBoundaryClassifier(degree=9)
     cubic_classifier.fit(X_train, y_train, sample_weight=w_train)
 
     test_predictions_quadratic = quadratic_classifier.predict(X_test)
@@ -1359,13 +1397,13 @@ def main():
     grid_results_quadratic = quadratic_classifier.decision_function(grid_points).reshape(XX.shape)
     grid_results_cubic = cubic_classifier.decision_function(grid_points).reshape(XX.shape)
 
-    
+
     plt.figure(figsize=(10, 10))
-    
+
     for r,color in zip([grid_results_quadratic, grid_results_cubic], ['purple', 'blue']):
         plt.contour(
             XX, YY, r,
-            levels=[0.5],
+            levels=[0],
             colors=color,
             linewidths=2
         )
@@ -1379,10 +1417,10 @@ def main():
     plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_Classifier_ROTATED_weighted={T_TUNE}.png"), dpi=200)
     plt.close()
 
-    #RBF regression 
+    #RBF regression
     rbf = RBFBoundaryRegression(
         kernel="thin_plate_spline",
-        smoothing=0.01
+        smoothing=0.1
     )
 
     rbf.fit(rf_boundary_points, dependent_axis=1)
@@ -1390,12 +1428,12 @@ def main():
     print(rbf.get_info())
 
     x_values = np.linspace(-100, 100, 10000)
-    
+
     predicted_boundary = rbf.predict(x_values)
 
     plt.figure(figsize=(10, 10))
-    
-    
+
+
     plt.plot(x_values, predicted_boundary, label=f"RBF, kernel={rbf.kernel}, smoothing={rbf.smoothing}")
 
     plt.scatter(rfx, rfy, c=rf_colors)
@@ -1409,28 +1447,69 @@ def main():
     plt.close()
 
     #Gaussian regression
-    gpr = GaussianProcessBoundaryRegression(kernel = 'matern', length_scale = 3.0,nu = 1.5, alpha=1e-4)
+    gpr = GaussianProcessBoundaryRegression(kernel = 'matern', length_scale = 3.0, nu=2.5, alpha=1e-1)
     gpr.fit(rf_boundary_points, dependent_axis=1)
 
     print(gpr.get_info())
+    print(gpr.model_.kernel_)
+    expression = gpr.get_symbolic_expression(variable_names=["lambda_1"])
+
+    symbolic_func = sp.lambdify(
+        'lambda_1',
+        expression,
+        modules='numpy'
+    )
+
+    print(expression)
+    from pysr import PySRRegressor
+
+    # Генерируем точки из обученного GPR
+    X = np.linspace(
+        gpr.training_X_[:, 0].min(),
+        gpr.training_X_[:, 0].max(),
+        1000
+    ).reshape(-1, 1)
+
+    y = gpr.predict(X)
+
+    # Символьная регрессия
+    sr = PySRRegressor(
+        niterations=100,
+        populations=20,
+        population_size=50,
+        binary_operators=["+", "-", "*", "/"],
+        unary_operators=["square", "sqrt", "exp", "log"],
+        maxsize=20,
+        model_selection="best",
+        loss="L2DistLoss()",
+        verbosity=1
+    )
+
+    sr.fit(X, y)
+
+    # Лучшая найденная формула
+    print(sr.sympy())
+    print(sr.latex())
 
     x_values = np.linspace(-100, 100, 10000)
-    
-    predicted_boundaries, uncertanty = gpr.predict(x_values, return_std=True)
+
+    predicted_boundary, uncertanty = gpr.predict(x_values, return_std=True)
+
+    print(np.max(np.abs(symbolic_func(x_values) - predicted_boundary)))
 
     plt.figure(figsize=(10, 10))
-    
-    
+
+
     plt.plot(x_values, predicted_boundary, label=f"GPR, kernel={gpr.kernel_type}, \nlength_scale={gpr.length_scale}, \nalpha={gpr.alpha}, \nnu={gpr.nu}, \nn_restarts_optimizer={gpr.n_restarts_optimizer}")
 
     plt.fill_between(
         x_values,
-        predicted_boundaries - 1.96 * uncertanty,
-        predicted_boundaries + 1.96 * uncertanty,
+        predicted_boundary - 1.96 * uncertanty,
+        predicted_boundary + 1.96 * uncertanty,
         alpha=0.3,
         label="95% uncertainty interval"
     )
-    
+
     plt.scatter(rfx, rfy, c=rf_colors)
     plt.xlabel("Lambda 1")
     plt.ylabel("Lambda 2")
@@ -1441,7 +1520,7 @@ def main():
     plt.savefig(os.path.join(output_dir, f"lambdas_vs_stationarity_2d_T_TUNE_GPR_ROTATED={T_TUNE}.png"), dpi=200)
     plt.close()
 
-    
+
 
     # simulation = System((tuple([5]*3)), 4.0)
     # simulation_with_initial_queues = System(tuple([5]*3), 4.0)
@@ -1465,10 +1544,10 @@ def main():
     #                 simulation.schedule_event(IncomeEvent(t[i],SIZE_OF_BIG_GROUP,i))
     #                 simulation_with_initial_queues.schedule_event(IncomeEvent(t[i],SIZE_OF_BIG_GROUP,i))
 
-    
+
     # simulation.run()
     # simulation_with_initial_queues.run()
-   
+
     # times = [snap[0] for snap in simulation.snapshots]
     # queues_lengths = [snap[3] for snap in simulation.snapshots]
     # mean_queue_lenghs = [snap[4] for snap in simulation.snapshots]
@@ -1484,10 +1563,10 @@ def main():
 
     # result12 = check_if_stationary_v2(mean_queue_lenghs,mean_wait_times,mean_state_duration,25,0.05,0.05,0.05)
     # result_phanthom = check_if_stationary_with_phanthom_sim(mean_queue_lenghs, mean_queue_lenghs_with_initial_queues, 0.01)
-    
+
 
     # result_rao = check_if_stationary_with_hamed_rao_test(mean_queue_lenghs)
-    
+
     # try:
     #     print("Rao:", result_rao, times[result_rao[1]])
     # except:

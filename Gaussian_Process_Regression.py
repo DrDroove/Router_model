@@ -141,3 +141,142 @@ class GaussianProcessBoundaryRegression:
             "mae": float(np.mean(np.abs(errors))),
             "max_error": float(np.max(np.abs(errors)))
         }
+
+
+    def get_symbolic_expression(self, variable_names=None, simplify=False):
+        """
+        Return the symbolic expression of the fitted GPR posterior mean.
+
+        The expression reproduces the fitted model's mean prediction.
+        Supports RBF and Matérn kernels with nu = 0.5, 1.5, 2.5.
+        """
+        if not self.is_fitted_:
+            raise RuntimeError("Fit the model first.")
+
+        import sympy as sp
+        from sklearn.gaussian_process.kernels import RBF, Matern
+
+        n_features = len(self.independent_axes_)
+
+        if variable_names is None:
+            variable_names = [
+                f"x{i}" for i in range(n_features)
+            ]
+
+        if len(variable_names) != n_features:
+            raise ValueError(
+                f"Expected {n_features} variable names, "
+                f"got {len(variable_names)}."
+            )
+
+        variables = sp.symbols(" ".join(variable_names))
+
+        if n_features == 1:
+            variables = (variables,)
+
+        # Extract the optimized signal kernel:
+        # ConstantKernel * (RBF or Matern) + WhiteKernel
+        signal_kernel = self.model_.kernel_.k1
+        amplitude = float(signal_kernel.k1.constant_value)
+        base_kernel = signal_kernel.k2
+
+        if not isinstance(base_kernel, (RBF, Matern)):
+            raise NotImplementedError(
+                f"Unsupported kernel: {type(base_kernel).__name__}"
+            )
+
+        length_scale = np.asarray(
+            base_kernel.length_scale,
+            dtype=float
+        )
+
+        if length_scale.ndim == 0:
+            length_scale = np.full(
+                n_features,
+                float(length_scale)
+            )
+
+        if len(length_scale) != n_features:
+            raise ValueError("Unexpected length_scale dimensions.")
+
+        # Transform symbolic inputs into the normalized coordinates
+        # used during model fitting.
+        normalized_variables = [
+            (
+                variables[j] - sp.Float(self.x_mean_[j])
+            ) / sp.Float(self.x_scale_[j])
+            for j in range(n_features)
+        ]
+
+        X_train = self.model_.X_train_
+        weights = self.model_.alpha_
+
+        # The target was centered and scaled before fitting.
+        expression = sp.Float(self.y_mean_)
+
+        for i in range(len(X_train)):
+
+            distance_squared = sum(
+                (
+                    (
+                        normalized_variables[j]
+                        - sp.Float(X_train[i, j])
+                    ) / sp.Float(length_scale[j])
+                ) ** 2
+                for j in range(n_features)
+            )
+
+            distance = sp.sqrt(distance_squared)
+
+            # NOTE: sklearn's Matern class inherits from RBF, so the
+            # Matern check must come first. Otherwise Matern is silently
+            # treated as an RBF kernel.
+            if isinstance(base_kernel, Matern):
+                nu = float(base_kernel.nu)
+
+                if np.isclose(nu, 0.5):
+                    kernel_value = sp.exp(-distance)
+
+                elif np.isclose(nu, 1.5):
+                    kernel_value = (
+                        1 + sp.sqrt(3) * distance
+                    ) * sp.exp(
+                        -sp.sqrt(3) * distance
+                    )
+
+                elif np.isclose(nu, 2.5):
+                    kernel_value = (
+                        1
+                        + sp.sqrt(5) * distance
+                        + sp.Rational(5, 3) * distance_squared
+                    ) * sp.exp(
+                        -sp.sqrt(5) * distance
+                    )
+
+                else:
+                    raise NotImplementedError(
+                        "Symbolic Matérn kernel currently supports "
+                        "nu = 0.5, 1.5, 2.5."
+                    )
+
+            elif isinstance(base_kernel, RBF):
+                kernel_value = sp.exp(
+                    -distance_squared / 2
+                )
+
+            else:
+                raise NotImplementedError(
+                    f"Unsupported kernel: {type(base_kernel).__name__}"
+                )
+
+            expression += (
+                sp.Float(self.y_scale_)
+                * sp.Float(amplitude)
+                * sp.Float(weights[i])
+                * kernel_value
+            )
+
+        if simplify:
+            expression = sp.simplify(expression)
+
+        return expression
